@@ -5,6 +5,8 @@ import android.content.Context
 import android.graphics.Color
 import android.net.Uri
 import android.util.Base64
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.inputmethod.InputMethodManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceError
@@ -13,18 +15,21 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -50,10 +55,14 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import kotlin.math.roundToInt
 
 private const val TerminalDomain = "appassets.androidplatform.net"
 private const val TerminalPath = "/assets/terminal/"
 private const val TerminalPage = "https://$TerminalDomain${TerminalPath}index.html"
+private const val DefaultFontSize = 13
+private const val MinFontSize = 8
+private const val MaxFontSize = 32
 
 private fun isTerminalAsset(url: Uri): Boolean =
     url.scheme == "https" && url.host == TerminalDomain && url.path?.startsWith(TerminalPath) == true
@@ -67,6 +76,8 @@ private val terminalKeys = listOf(
     TerminalKey("↓", "ArrowDown"),
     TerminalKey("←", "ArrowLeft"),
     TerminalKey("→", "ArrowRight"),
+)
+private val extraTerminalKeys = listOf(
     TerminalKey("Home", "Home"),
     TerminalKey("End", "End"),
     TerminalKey("PgUp", "PageUp"),
@@ -99,10 +110,15 @@ fun TerminalPane(connection: SshTerminal, onClose: () -> Unit) {
                         connection.profile.endpoint,
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 TextButton(onClick = { browser?.showKeyboard() }, enabled = active) {
                     Text("键盘")
+                }
+                if (active) {
+                    ExtraTerminalKeys { key -> browser?.sendKey(key) }
                 }
             }
         }
@@ -136,17 +152,25 @@ fun TerminalPane(connection: SshTerminal, onClose: () -> Unit) {
         if (active) {
             Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
                 Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     for (key in terminalKeys) {
                         if (key.browserKey == "Control" && control) {
-                            FilledTonalButton(onClick = { browser?.sendKey(key.browserKey) }) {
-                                Text(key.title)
+                            FilledTonalButton(
+                                onClick = { browser?.sendKey(key.browserKey) },
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(0.dp),
+                            ) {
+                                Text(key.title, maxLines = 1)
                             }
                         } else {
-                            TextButton(onClick = { browser?.sendKey(key.browserKey) }) {
-                                Text(key.title)
+                            TextButton(
+                                onClick = { browser?.sendKey(key.browserKey) },
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(0.dp),
+                            ) {
+                                Text(key.title, maxLines = 1)
                             }
                         }
                     }
@@ -216,6 +240,27 @@ fun TerminalPane(connection: SshTerminal, onClose: () -> Unit) {
 }
 
 @Composable
+private fun ExtraTerminalKeys(onKey: (String) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { expanded = true }) {
+            Icon(Icons.Filled.MoreVert, contentDescription = "更多终端按键")
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            for (key in extraTerminalKeys) {
+                DropdownMenuItem(
+                    text = { Text(key.title) },
+                    onClick = {
+                        expanded = false
+                        onKey(key.browserKey)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun Fingerprint(value: String) {
     Text(value, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium)
 }
@@ -228,13 +273,51 @@ private class TerminalBrowser(
 ) : WebView(context) {
     private var renderAcknowledgment: CompletableDeferred<Unit>? = null
     private var initializationRequested = false
+    private var terminalReady = false
     private var released = false
+    private val terminalSettings = context.getSharedPreferences("terminal_settings", Context.MODE_PRIVATE)
+    private var fontSize = terminalSettings.getInt("font_size", DefaultFontSize).coerceIn(MinFontSize, MaxFontSize)
+    private var savedFontSize = fontSize
+    private var scaledFontSize = fontSize.toFloat()
+    private var handlingPinch = false
+    private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+            scaledFontSize = fontSize.toFloat()
+            return terminalReady
+        }
+
+        override fun onScale(detector: ScaleGestureDetector): Boolean {
+            val factor = detector.scaleFactor
+            if (!factor.isFinite() || factor <= 0f) return false
+            scaledFontSize = (scaledFontSize * factor).coerceIn(MinFontSize.toFloat(), MaxFontSize.toFloat())
+            val newSize = scaledFontSize.roundToInt()
+            if (newSize != fontSize) {
+                fontSize = newSize
+                setTerminalFont(preview = true)
+            }
+            return true
+        }
+
+        override fun onScaleEnd(detector: ScaleGestureDetector) {
+            setTerminalFont(preview = false)
+            if (fontSize != savedFontSize) {
+                terminalSettings.edit().putInt("font_size", fontSize).apply()
+                savedFontSize = fontSize
+            }
+        }
+    }).apply {
+        isQuickScaleEnabled = false
+        isStylusScaleEnabled = false
+    }
     private val assetLoader = WebViewAssetLoader.Builder()
         .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context))
         .build()
 
     init {
         setBackgroundColor(Color.rgb(13, 17, 23))
+        isHorizontalScrollBarEnabled = false
+        overScrollMode = OVER_SCROLL_NEVER
+        settings.setSupportZoom(false)
         settings.javaScriptEnabled = true
         settings.allowFileAccess = false
         settings.allowContentAccess = false
@@ -283,7 +366,7 @@ private class TerminalBrowser(
               if (typeof window.initializeSshTerminal !== "function") return { error: "无法执行终端脚本" };
               if (typeof window.TerminalBridge === "undefined") return { error: "终端无法与应用通信" };
               try {
-                return window.initializeSshTerminal();
+                return window.initializeSshTerminal($fontSize);
               } catch (error) {
                 return { error: error.message || String(error) };
               }
@@ -307,6 +390,7 @@ private class TerminalBrowser(
                 failStartup("终端未返回有效的行列数")
                 return@evaluateJavascript
             }
+            terminalReady = true
             connection.resize(columns, rows, response.optInt("width"), response.optInt("height"))
             evaluateJavascript("window.sshTerminal.observeSize()", null)
         }
@@ -314,6 +398,34 @@ private class TerminalBrowser(
 
     private fun failStartup(message: String) {
         if (!released && connection.status.value == TerminalStatus.Opening) connection.fail(message)
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        val action = event.actionMasked
+        if (action == MotionEvent.ACTION_POINTER_DOWN && !handlingPinch) {
+            handlingPinch = true
+            parent?.requestDisallowInterceptTouchEvent(true)
+            val cancel = MotionEvent.obtain(event)
+            try {
+                cancel.action = MotionEvent.ACTION_CANCEL
+                super.onTouchEvent(cancel)
+            } finally {
+                cancel.recycle()
+            }
+        }
+
+        scaleDetector.onTouchEvent(event)
+        if (!handlingPinch) return super.onTouchEvent(event)
+
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            handlingPinch = false
+            parent?.requestDisallowInterceptTouchEvent(false)
+        }
+        return true
+    }
+
+    private fun setTerminalFont(preview: Boolean) {
+        evaluateJavascript("window.sshTerminal && window.sshTerminal.setFontSize($fontSize, $preview)", null)
     }
 
     fun showKeyboard() {

@@ -1,6 +1,6 @@
 "use strict";
 
-window.initializeSshTerminal = function () {
+window.initializeSshTerminal = function (initialFontSize = 13) {
   if (typeof window.Terminal !== "function") throw new Error("找不到 xterm.js");
   if (!window.FitAddon || typeof window.FitAddon.FitAddon !== "function") {
     throw new Error("找不到终端尺寸扩展");
@@ -11,7 +11,7 @@ window.initializeSshTerminal = function () {
     allowProposedApi: false,
     disableStdin: true,
     fontFamily: "monospace",
-    fontSize: 13,
+    fontSize: initialFontSize,
     scrollback: 3000,
     cursorBlink: true,
     theme: {
@@ -74,6 +74,23 @@ window.initializeSshTerminal = function () {
     TerminalBridge.resize(size.columns, size.rows, size.width, size.height);
   }
 
+  let requestedFontSize = initialFontSize;
+  let previewingFont = false;
+  let layoutPending = false;
+
+  function scheduleLayout() {
+    if (layoutPending) return;
+    layoutPending = true;
+    requestAnimationFrame(() => {
+      layoutPending = false;
+      if (term.options.fontSize !== requestedFontSize) {
+        term.options.fontSize = requestedFontSize;
+      }
+      // Keep the local and remote grids at the same size while the user is pinching.
+      if (!previewingFont) reportSize();
+    });
+  }
+
   const sequences = {
     Escape: "\x1b",
     Tab: "\t",
@@ -94,11 +111,16 @@ window.initializeSshTerminal = function () {
 
   window.sshTerminal = {
     observeSize() {
-      window.addEventListener("resize", reportSize);
+      window.addEventListener("resize", scheduleLayout);
       if (typeof window.ResizeObserver === "function") {
-        new window.ResizeObserver(reportSize).observe(container);
+        new window.ResizeObserver(scheduleLayout).observe(container);
       }
-      requestAnimationFrame(reportSize);
+      scheduleLayout();
+    },
+    setFontSize(size, preview) {
+      requestedFontSize = size;
+      previewingFont = preview;
+      scheduleLayout();
     },
     write(encoded) {
       const text = atob(encoded);

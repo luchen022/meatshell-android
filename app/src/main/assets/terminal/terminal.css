@@ -3,6 +3,7 @@ html, body {
   height: 100%;
   width: 100%;
   overflow: hidden;
+  overscroll-behavior: none;
   background: #0d1117;
 }
 
@@ -12,4 +13,11 @@ html, body {
   right: 4px;
   bottom: 4px;
   left: 8px;
+  overflow: hidden;
+  overflow: clip;
+  touch-action: pan-y;
+}
+
+#terminal .xterm-viewport {
+  overflow-x: hidden;
 }
