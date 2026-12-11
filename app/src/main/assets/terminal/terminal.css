@@ -8,5 +8,8 @@ html, body {
 
 #terminal {
   position: absolute;
-  inset: 6px 4px 4px 8px;
+  top: 6px;
+  right: 4px;
+  bottom: 4px;
+  left: 8px;
 }

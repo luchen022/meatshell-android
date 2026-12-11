@@ -3,6 +3,7 @@ package io.github.luchen022.meatshell.android
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
+import android.net.Uri
 import android.util.Base64
 import android.view.inputmethod.InputMethodManager
 import android.webkit.JavascriptInterface
@@ -50,7 +51,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
-private const val TerminalPage = "https://appassets.androidplatform.net/assets/terminal/index.html"
+private const val TerminalDomain = "appassets.androidplatform.net"
+private const val TerminalPath = "/assets/terminal/"
+private const val TerminalPage = "https://$TerminalDomain${TerminalPath}index.html"
+
+private fun isTerminalAsset(url: Uri): Boolean =
+    url.scheme == "https" && url.host == TerminalDomain && url.path?.startsWith(TerminalPath) == true
 
 private data class TerminalKey(val title: String, val browserKey: String)
 private val terminalKeys = listOf(
@@ -162,7 +168,7 @@ fun TerminalPane(connection: SshTerminal, onClose: () -> Unit) {
     LaunchedEffect(connection) {
         delay(15_000)
         if (connection.status.value == TerminalStatus.Opening) {
-            connection.fail("终端初始化超时，请检查 Android System WebView")
+            connection.fail("本地终端页面未完成初始化，尚未连接 SSH")
         }
     }
 
@@ -221,10 +227,10 @@ private class TerminalBrowser(
     private val onControlChanged: (Boolean) -> Unit,
 ) : WebView(context) {
     private var renderAcknowledgment: CompletableDeferred<Unit>? = null
+    private var initializationRequested = false
+    private var released = false
     private val assetLoader = WebViewAssetLoader.Builder()
-        .addPathHandler("/assets/terminal/") { path ->
-            WebViewAssetLoader.AssetsPathHandler(context).handle("terminal/$path")
-        }
+        .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context))
         .build()
 
     init {
@@ -238,29 +244,91 @@ private class TerminalBrowser(
         webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
 
-            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse =
-                assetLoader.shouldInterceptRequest(request.url)
-                    ?: WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", emptyMap(), null)
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
+                if (isTerminalAsset(request.url)) {
+                    assetLoader.shouldInterceptRequest(request.url)?.let { return it }
+                    return WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", emptyMap(), null)
+                }
+                return WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", emptyMap(), null)
+            }
+
+            override fun onPageFinished(view: WebView, url: String) {
+                if (url == TerminalPage) initializeTerminal()
+            }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-                if (request.isForMainFrame) connection.fail("无法加载终端")
+                if (isTerminalAsset(request.url)) {
+                    failStartup("无法加载终端资源 ${request.url.lastPathSegment}（错误 ${error.errorCode}）")
+                }
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView,
+                request: WebResourceRequest,
+                errorResponse: WebResourceResponse,
+            ) {
+                if (isTerminalAsset(request.url)) {
+                    failStartup("无法加载终端资源 ${request.url.lastPathSegment}（HTTP ${errorResponse.statusCode}）")
+                }
             }
         }
     }
 
+    private fun initializeTerminal() {
+        if (released || initializationRequested || connection.status.value != TerminalStatus.Opening) return
+        initializationRequested = true
+        evaluateJavascript(
+            """
+            (function () {
+              if (typeof window.initializeSshTerminal !== "function") return { error: "无法执行终端脚本" };
+              if (typeof window.TerminalBridge === "undefined") return { error: "终端无法与应用通信" };
+              try {
+                return window.initializeSshTerminal();
+              } catch (error) {
+                return { error: error.message || String(error) };
+              }
+            })()
+            """.trimIndent(),
+        ) { result ->
+            if (released || connection.status.value != TerminalStatus.Opening) return@evaluateJavascript
+            val response = runCatching { JSONObject(result.orEmpty()) }.getOrNull()
+            if (response == null) {
+                failStartup("终端页面未返回初始化结果")
+                return@evaluateJavascript
+            }
+            val error = response.optString("error")
+            if (error.isNotEmpty()) {
+                failStartup("终端初始化失败：$error")
+                return@evaluateJavascript
+            }
+            val columns = response.optInt("columns")
+            val rows = response.optInt("rows")
+            if (columns < 2 || rows < 1) {
+                failStartup("终端未返回有效的行列数")
+                return@evaluateJavascript
+            }
+            connection.resize(columns, rows, response.optInt("width"), response.optInt("height"))
+            evaluateJavascript("window.sshTerminal.observeSize()", null)
+        }
+    }
+
+    private fun failStartup(message: String) {
+        if (!released && connection.status.value == TerminalStatus.Opening) connection.fail(message)
+    }
+
     fun showKeyboard() {
         requestFocus()
-        evaluateJavascript("window.sshTerminal?.focus()") {
+        evaluateJavascript("window.sshTerminal && window.sshTerminal.focus()") {
             context.getSystemService(InputMethodManager::class.java)?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
         }
     }
 
     fun sendKey(name: String) {
-        evaluateJavascript("window.sshTerminal?.key(${JSONObject.quote(name)})", null)
+        evaluateJavascript("window.sshTerminal && window.sshTerminal.key(${JSONObject.quote(name)})", null)
     }
 
     fun setInputEnabled(enabled: Boolean) {
-        evaluateJavascript("window.sshTerminal?.setEnabled($enabled)", null)
+        evaluateJavascript("window.sshTerminal && window.sshTerminal.setEnabled($enabled)", null)
     }
 
     suspend fun write(chunk: ByteArray): Boolean {
@@ -280,6 +348,7 @@ private class TerminalBrowser(
     }
 
     fun release() {
+        released = true
         renderAcknowledgment?.cancel()
         removeJavascriptInterface("TerminalBridge")
         destroy()
