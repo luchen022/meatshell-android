@@ -9,11 +9,17 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   build:
     name: Build APK
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    outputs:
+      apk_name: ${{ steps.version.outputs.apk_name }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -30,60 +36,63 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '8.11.1'
-      - name: Install terminal dependencies
-        run: npm ci --prefix terminal --ignore-scripts
-      - name: Check and build debug APK
-        if: github.ref_type != 'tag'
-        run: gradle --no-daemon :app:lintDebug :app:assembleDebug
-      - name: Upload debug APK
-        if: github.ref_type != 'tag'
-        uses: actions/upload-artifact@v6
-        with:
-          name: meatshell-android-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-      - name: Build release APK
-        if: github.ref_type == 'tag'
-        env:
-          TAG: ${{ github.ref_name }}
+      - name: Set APK version
+        id: version
         run: |
-          if [[ ! "$TAG" =~ ^v(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]]; then
-            echo "::error::Release tags must use vMAJOR.MINOR.PATCH, with each component between 0 and 999."
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            if [[ ! "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]]; then
+              echo "::error::Release tags must use vMAJOR.MINOR.PATCH, with each component between 0 and 999."
+              exit 1
+            fi
+            version_name="${GITHUB_REF_NAME#v}"
+            apk_name="meatshell-android-$GITHUB_REF_NAME"
+          else
+            version_name="preview.$GITHUB_RUN_NUMBER"
+            apk_name="meatshell-android-$version_name"
+          fi
+
+          # Start above the largest versionCode produced by the previous tag-based formula.
+          version_code=$((1000000000 + GITHUB_RUN_NUMBER))
+          if ((version_code > 2100000000)); then
+            echo "::error::The APK version code exceeds 2100000000."
             exit 1
           fi
-          major=${BASH_REMATCH[1]}
-          minor=${BASH_REMATCH[2]}
-          patch=${BASH_REMATCH[3]}
-          version_code=$((major * 1000000 + minor * 1000 + patch + 1))
+          {
+            printf 'version_name=%s\n' "$version_name"
+            printf 'version_code=%s\n' "$version_code"
+            printf 'apk_name=%s\n' "$apk_name"
+          } >> "$GITHUB_OUTPUT"
+      - name: Install terminal dependencies
+        run: npm ci --prefix terminal --ignore-scripts
+      - name: Check and build APK
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+        run: |
           gradle --no-daemon :app:lintRelease :app:assembleRelease \
-            -PappVersionName="${TAG#v}" -PappVersionCode="$version_code"
-      - name: Upload unsigned release APK
-        if: github.ref_type == 'tag'
+            -PappVersionName="$VERSION_NAME" -PappVersionCode="$VERSION_CODE"
+      - name: Upload unsigned APK for signing
         uses: actions/upload-artifact@v6
         with:
-          name: unsigned-release-apk
+          name: unsigned-apk
           path: app/build/outputs/apk/release/app-release-unsigned.apk
           if-no-files-found: error
           retention-days: 1
+          overwrite: true
 
-  release:
-    name: Sign and publish release
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+  sign:
+    name: Sign APK
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    concurrency:
-      group: android-release-${{ github.ref }}
-    permissions:
-      contents: write
     steps:
       - uses: actions/download-artifact@v7
         with:
-          name: unsigned-release-apk
+          name: unsigned-apk
           path: unsigned
       - name: Sign and verify APK
         env:
-          TAG: ${{ github.ref_name }}
+          APK_NAME: ${{ needs.build.outputs.apk_name }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -101,21 +110,45 @@ jobs:
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
 
           tools="$ANDROID_HOME/build-tools/35.0.0"
-          apk="meatshell-android-$TAG.apk"
+          apk="$APK_NAME.apk"
           mkdir -p dist
           "$tools/zipalign" -f 4 unsigned/app-release-unsigned.apk "$RUNNER_TEMP/aligned.apk"
           "$tools/apksigner" sign --ks "$keystore" --ks-key-alias "$ANDROID_KEY_ALIAS" \
             --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
             --v4-signing-enabled false --out "dist/$apk" "$RUNNER_TEMP/aligned.apk"
-          "$tools/apksigner" verify "dist/$apk"
+          "$tools/apksigner" verify --print-certs "dist/$apk"
           (cd dist && sha256sum "$apk" > SHA256SUMS.txt)
+      - name: Upload signed APK
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ needs.build.outputs.apk_name }}
+          path: dist/
+          if-no-files-found: error
+          overwrite: true
+
+  release:
+    name: Publish GitHub Release
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [build, sign]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: android-release-${{ github.ref }}
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: ${{ needs.build.outputs.apk_name }}
+          path: dist
       - name: Publish GitHub Release
         env:
           TAG: ${{ github.ref_name }}
+          APK_NAME: ${{ needs.build.outputs.apk_name }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          apk="dist/meatshell-android-$TAG.apk"
+          apk="dist/$APK_NAME.apk"
           if gh release view "$TAG" > /dev/null 2>&1; then
             gh release upload "$TAG" "$apk" dist/SHA256SUMS.txt --clobber
           else

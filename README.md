@@ -8,25 +8,36 @@
 
 ## 构建与发布
 
-推送到 `main` 后，GitHub Actions 会运行 Android Lint 和 Debug 构建。在对应运行的 **Artifacts** 中下载 `meatshell-android-debug`。正式版在推送 `vMAJOR.MINOR.PATCH` 标签时编译，签名验证通过后自动上传 APK 和 `SHA256SUMS.txt` 到 **Releases**。
+推送到 `main` 后，GitHub Actions 会运行 Android Lint，并生成带固定签名的 APK。可在对应运行的 **Artifacts** 中下载 `meatshell-android-preview.<构建编号>`。推送 `vMAJOR.MINOR.PATCH` 标签后，工作流还会将签名 APK 和 `SHA256SUMS.txt` 上传到 **Releases**。
 
-首次发布前，创建或准备长期使用的 Android 签名密钥。例如用 JDK 的 `keytool` 创建一个 PKCS#12 密钥库，命令会交互式询问密码：
+测试包和正式包共用应用包名、签名密钥和递增的 Android `versionCode`，因此后续构建可以覆盖安装并保留会话。若手机装的是此前使用临时密钥的 Debug APK，第一次切换到固定密钥时需要重装，并重新添加会话。
+
+### 配置签名
+
+如果已有用于本应用的固定签名密钥，请继续使用原密钥。首次签名可以用 JDK 的 `keytool` 创建密钥库，密码由终端交互式提示。
 
 ```bash
-keytool -genkeypair -keystore meatshell-release.p12 -storetype PKCS12 \
-  -alias meatshell -keyalg RSA -keysize 3072 -validity 10000
+(
+  umask 077
+  signing_dir="$HOME/.local/share/meatshell-android/signing"
+  mkdir -p "$signing_dir"
+  keytool -genkeypair -keystore "$signing_dir/meatshell-release.p12" -storetype PKCS12 \
+    -alias meatshell -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=MeatShell Android"
+)
 ```
 
-在 GitHub 仓库的 **Settings → Secrets and variables → Actions** 配置以下 Repository secrets。
+在仓库的 **Settings → Secrets and variables → Actions** 配置以下 Repository secrets。
 
 | Secret | 值 |
 | --- | --- |
-| `ANDROID_KEYSTORE_BASE64` | 密钥库文件的 Base64 文本，可用 `base64 -w0 meatshell-release.p12` 生成 |
+| `ANDROID_KEYSTORE_BASE64` | 签名密钥库文件的 Base64 文本。上例可用 `base64 -w0 "$HOME/.local/share/meatshell-android/signing/meatshell-release.p12"` 生成 |
 | `ANDROID_KEYSTORE_PASSWORD` | 密钥库密码 |
 | `ANDROID_KEY_ALIAS` | 密钥别名，上例为 `meatshell` |
 | `ANDROID_KEY_PASSWORD` | 私钥密码，上例的 PKCS#12 密钥库使用与密钥库相同的密码 |
 
-保留密钥库的安全备份，后续正式版更新需要相同的签名密钥。密钥库和密码应保存在 Git 仓库之外。
+备份密钥库并妥善保存密码。Actions 的 `Sign and verify APK` 步骤会显示用于核对的签名证书 SHA-256 指纹。
+
+### 发布标签
 
 ```bash
 git tag -a v0.1.0 -m "Release v0.1.0"
