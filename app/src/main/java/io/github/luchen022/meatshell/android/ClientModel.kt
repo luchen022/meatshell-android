@@ -14,6 +14,7 @@ import kotlinx.coroutines.withContext
 
 class ClientModel(application: Application) : AndroidViewModel(application) {
     private val store = ProfileStore(application)
+    private val credentialVault = CredentialVault(application.contentResolver)
     val trustedHosts = TrustedHosts(application)
     var profiles by mutableStateOf<List<Profile>>(emptyList())
         private set
@@ -51,27 +52,38 @@ class ClientModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun save(profile: Profile, onSaved: () -> Unit) {
-        val existing = profiles.indexOfFirst { it.id == profile.id }
-        val updated = profiles.toMutableList()
-        if (existing == -1) updated.add(0, profile) else updated[existing] = profile
-        changeProfiles(updated, onSaved)
+    fun save(profile: Profile, input: CredentialInput?, onSaved: () -> Unit) {
+        changeProfiles(onSaved) { current ->
+            val index = current.indexOfFirst { it.id == profile.id }
+            val previous = current.getOrNull(index)
+            val encrypted = if (input != null) {
+                credentialVault.seal(profile, input, previous)
+            } else {
+                previous?.takeIf { it.auth == profile.auth }?.credentials
+                    ?: throw CredentialException("请设置会话的认证信息")
+            }
+            val updated = profile.copy(credentials = encrypted)
+            current.toMutableList().apply {
+                if (index == -1) add(0, updated) else this[index] = updated
+            }
+        }
     }
 
     fun delete(profile: Profile, onDeleted: () -> Unit) {
-        changeProfiles(profiles.filterNot { it.id == profile.id }, onDeleted)
+        changeProfiles(onDeleted) { current -> current.filterNot { it.id == profile.id } }
     }
 
-    private fun changeProfiles(next: List<Profile>, onSaved: () -> Unit) {
+    private fun changeProfiles(onSaved: () -> Unit, change: (List<Profile>) -> List<Profile>) {
         if (saving || loading || !loaded) return
         saving = true
         viewModelScope.launch {
             try {
-                withContext(Dispatchers.IO) { store.save(next) }
-                profiles = next
+                profiles = withContext(Dispatchers.IO) { store.update(change) }
                 onSaved()
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (failure: CredentialException) {
+                storageError = failure.message
             } catch (_: Exception) {
                 storageError = "无法保存会话更改"
             } finally {
@@ -91,12 +103,9 @@ class ClientModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun connect(profile: Profile, credentials: Credentials) {
+    fun connect(profile: Profile) {
         disconnect()
-        terminal = SshTerminal(
-            profile, credentials, getApplication<Application>().contentResolver, trustedHosts,
-            viewModelScope,
-        )
+        terminal = SshTerminal(profile, credentialVault, trustedHosts, viewModelScope)
     }
 
     fun disconnect() {

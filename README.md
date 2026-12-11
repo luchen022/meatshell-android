@@ -2,9 +2,11 @@
 
 受 [MeatShell](https://github.com/yituorou/meatshell) 启发的独立 Android SSH 客户端，支持 Android 8.0（API 26）及以上版本。
 
-- 保存、编辑和删除 SSH 会话。密码和私钥口令在连接时输入，私钥由 Android 文件选择器读取。
+- 在每个 SSH 会话的配置中填写密码，或选择文件、粘贴文本来导入私钥，并填写可选口令。认证信息在设备上加密保存，配置好后点按会话即可连接。
 - 首次连接需要核对 SHA-256 服务器指纹。指纹变化时会停止连接。确认服务器已换密钥后，可在会话菜单中清除已保存的指纹。
 - 支持 PTY、ANSI/VT 终端和屏幕尺寸同步，可运行 `vim`、`htop` 等全屏程序。终端工具栏提供 Ctrl、Esc、Tab、方向键和翻页键。
+
+旧版已保存的会话首次连接时会打开编辑页。补填认证信息并保存后，即可直接连接。
 
 ## 构建与发布
 
@@ -41,8 +43,8 @@
 
 ```bash
 git push origin main
-git tag -a v0.1.0 -m "Release v0.1.0"
-git push origin v0.1.0
+git tag -a v0.1.1 -m "Release v0.1.1"
+git push origin v0.1.1
 ```
 
 ## 依赖

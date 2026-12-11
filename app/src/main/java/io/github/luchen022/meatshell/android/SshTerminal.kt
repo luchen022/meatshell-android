@@ -1,6 +1,5 @@
 package io.github.luchen022.meatshell.android
 
-import android.content.ContentResolver
 import android.util.Base64
 import com.jcraft.jsch.ChannelShell
 import com.jcraft.jsch.HostKey
@@ -21,7 +20,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withTimeoutOrNull
-import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
 
 sealed interface TerminalStatus {
@@ -35,8 +33,7 @@ sealed interface TerminalStatus {
 
 class SshTerminal(
     val profile: Profile,
-    credentials: Credentials,
-    private val resolver: ContentResolver,
+    private val credentialVault: CredentialVault,
     private val trustedHosts: TrustedHosts,
     private val scope: CoroutineScope,
 ) {
@@ -47,7 +44,6 @@ class SshTerminal(
         data class Resize(val size: Size) : Input
     }
 
-    private var credentials: Credentials? = credentials
     private var worker: Job? = null
     private var disposed = false
     private val input = Channel<Input>(128)
@@ -62,11 +58,9 @@ class SshTerminal(
     fun resize(columns: Int, rows: Int, width: Int, height: Int) {
         if (disposed) return
         val size = Size(columns.coerceIn(2, 1000), rows.coerceIn(1, 1000), width, height)
-        val pending = credentials
-        if (pending != null) {
-            credentials = null
+        if (worker == null) {
             mutableStatus.value = TerminalStatus.Connecting
-            worker = scope.launch(Dispatchers.IO) { connect(pending, size) }
+            worker = scope.launch(Dispatchers.IO) { connect(size) }
         } else if (worker?.isActive == true) {
             enqueue(Input.Resize(size))
         }
@@ -95,29 +89,32 @@ class SshTerminal(
 
     fun close() {
         disposed = true
-        credentials = null
         trustReply?.complete(false)
         worker?.cancel()
         input.close()
         output.close()
     }
 
-    private suspend fun connect(credentials: Credentials, size: Size) {
+    private suspend fun connect(size: Size) {
         val client = JSch().apply { hostKeyRepository = HostVerification() }
         try {
             val session = client.getSession(profile.username, profile.host, profile.port)
             try {
                 session.setConfig("StrictHostKeyChecking", "yes")
-                if (profile.auth == AuthMethod.Password) {
-                    session.setConfig("PreferredAuthentications", "password")
-                    session.setPassword(credentials.secret)
-                } else {
-                    session.setConfig("PreferredAuthentications", "publickey")
-                    runInterruptible { loadIdentity(client, credentials) }
-                }
                 session.setServerAliveInterval(30_000)
                 session.setServerAliveCountMax(3)
-                runInterruptible { session.connect(15_000) }
+                runInterruptible {
+                    credentialVault.open(profile).use { credentials ->
+                        if (profile.auth == AuthMethod.Password) {
+                            session.setConfig("PreferredAuthentications", "password")
+                            session.setPassword(credentials.secret)
+                        } else {
+                            session.setConfig("PreferredAuthentications", "publickey")
+                            credentials.addIdentity(client)
+                        }
+                        session.connect(15_000)
+                    }
+                }
                 val channel = session.openChannel("shell") as ChannelShell
                 try {
                     channel.setPtyType("xterm-256color", size.columns, size.rows, size.width, size.height)
@@ -173,32 +170,6 @@ class SshTerminal(
             client.removeAllIdentity()
             output.close()
             input.close()
-        }
-    }
-
-    private fun loadIdentity(client: JSch, credentials: Credentials) {
-        val uri = requireNotNull(credentials.keyUri) { "请选择私钥文件" }
-        val key = requireNotNull(resolver.openInputStream(uri)) { "无法读取私钥文件" }.use { stream ->
-            val buffer = ByteArray(8192)
-            val contents = ByteArrayOutputStream()
-            try {
-                while (true) {
-                    val count = stream.read(buffer)
-                    if (count == -1) break
-                    require(contents.size() + count <= 256 * 1024) { "私钥文件超过 256 KiB" }
-                    contents.write(buffer, 0, count)
-                }
-                contents.toByteArray()
-            } finally {
-                buffer.fill(0)
-            }
-        }
-        val passphrase = credentials.secret.takeIf(String::isNotEmpty)?.toByteArray()
-        try {
-            client.addIdentity("android-document", key, null, passphrase)
-        } finally {
-            key.fill(0)
-            passphrase?.fill(0)
         }
     }
 

@@ -59,9 +59,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
@@ -107,11 +111,9 @@ private fun ClientScreen(model: ClientModel) {
 
     var create by rememberSaveable { mutableStateOf(false) }
     var editId by rememberSaveable { mutableStateOf<String?>(null) }
-    var connectId by rememberSaveable { mutableStateOf<String?>(null) }
     var deleteId by rememberSaveable { mutableStateOf<String?>(null) }
     var forgetId by rememberSaveable { mutableStateOf<String?>(null) }
     val edit = model.profiles.find { it.id == editId }
-    val connect = model.profiles.find { it.id == connectId }
     val delete = model.profiles.find { it.id == deleteId }
     val forget = model.profiles.find { it.id == forgetId }
     val canEdit = model.loaded && !model.loading
@@ -150,7 +152,7 @@ private fun ClientScreen(model: ClientModel) {
                 ) {
                     Text("没有已保存的会话", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "保存主机地址和用户名，打开会话时输入密码或选择私钥。",
+                        "配置主机和认证信息后，点按会话即可连接。",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -160,7 +162,9 @@ private fun ClientScreen(model: ClientModel) {
                 items(model.profiles, key = { it.id }) { profile ->
                     ProfileRow(
                         profile = profile,
-                        onConnect = { connectId = profile.id },
+                        onConnect = {
+                            if (profile.credentials == null) editId = profile.id else model.connect(profile)
+                        },
                         onEdit = { editId = profile.id },
                         onDelete = { deleteId = profile.id },
                         onForget = { forgetId = profile.id },
@@ -176,16 +180,11 @@ private fun ClientScreen(model: ClientModel) {
             profile = edit,
             saving = model.saving,
             onDismiss = { create = false; editId = null },
-            onSave = { profile -> model.save(profile) { create = false; editId = null } },
-        )
-    }
-    if (connect != null) {
-        LoginDialog(
-            profile = connect,
-            onDismiss = { connectId = null },
-            onConnect = { credentials ->
-                connectId = null
-                model.connect(connect, credentials)
+            onSave = { profile, credentials ->
+                model.save(profile, credentials) {
+                    create = false
+                    editId = null
+                }
             },
         )
     }
@@ -255,6 +254,13 @@ private fun ProfileRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (profile.credentials == null) {
+                    Text(
+                        "待配置认证",
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
             }
             Box(Modifier.padding(end = 4.dp)) {
                 IconButton(onClick = { menuOpen = true }) {
@@ -270,18 +276,56 @@ private fun ProfileRow(
     }
 }
 
+private val PrivateKeyMask = VisualTransformation { input ->
+    val masked = buildString(input.length) {
+        for (character in input.text) {
+            append(if (character == '\n') '\n' else '•')
+        }
+    }
+    TransformedText(AnnotatedString(masked), OffsetMapping.Identity)
+}
+
 @Composable
 private fun ProfileEditor(
     profile: Profile?,
     saving: Boolean,
     onDismiss: () -> Unit,
-    onSave: (Profile) -> Unit,
+    onSave: (Profile, CredentialInput?) -> Unit,
 ) {
     var name by rememberSaveable(profile?.id) { mutableStateOf(profile?.name.orEmpty()) }
     var host by rememberSaveable(profile?.id) { mutableStateOf(profile?.host.orEmpty()) }
     var port by rememberSaveable(profile?.id) { mutableStateOf(profile?.port?.toString() ?: "22") }
     var username by rememberSaveable(profile?.id) { mutableStateOf(profile?.username.orEmpty()) }
     var useKey by rememberSaveable(profile?.id) { mutableStateOf(profile?.auth == AuthMethod.PrivateKey) }
+    var manualKey by rememberSaveable(profile?.id) { mutableStateOf(false) }
+    var keyFile by rememberSaveable(profile?.id) { mutableStateOf<Uri?>(null) }
+    var keyText by remember(profile?.id) { mutableStateOf("") }
+    var password by remember(profile?.id) { mutableStateOf("") }
+    var passphrase by remember(profile?.id) { mutableStateOf("") }
+    var fileName by remember(keyFile) { mutableStateOf<String?>(null) }
+
+    val context = LocalContext.current
+    val keyPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) keyFile = uri
+    }
+    LaunchedEffect(keyFile) {
+        val document = keyFile ?: return@LaunchedEffect
+        fileName = withContext(Dispatchers.IO) {
+            runCatching {
+                context.contentResolver.query(document, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                    ?.use { rows -> if (rows.moveToFirst()) rows.getString(0) else null }
+            }.getOrNull()
+        }
+    }
+
+    val auth = if (useKey) AuthMethod.PrivateKey else AuthMethod.Password
+    val hasSavedCredentials = profile != null && profile.auth == auth && profile.credentials != null
+    val keySource = when {
+        !useKey -> null
+        manualKey -> keyText.takeIf { it.isNotBlank() }?.let { PrivateKeySource.Text(it) }
+        else -> keyFile?.let { PrivateKeySource.File(it) }
+    }
+    val validCredentials = hasSavedCredentials || if (useKey) keySource != null else password.isNotEmpty()
     val hostValue = host.trim().removeSurrounding("[", "]")
     val portValue = port.toIntOrNull()
     val validHost = hostValue.isNotBlank() && hostValue.none {
@@ -313,23 +357,66 @@ private fun ProfileEditor(
                     singleLine = true, isError = username.isNotBlank() && !validUser,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = !useKey, onClick = { useKey = false }, label = { Text("密码") })
-                    FilterChip(selected = useKey, onClick = { useKey = true }, label = { Text("私钥") })
+                    FilterChip(selected = !useKey, enabled = !saving, onClick = { useKey = false }, label = { Text("密码") })
+                    FilterChip(selected = useKey, enabled = !saving, onClick = { useKey = true }, label = { Text("私钥") })
+                }
+                if (useKey) {
+                    if (hasSavedCredentials && keySource == null) {
+                        Text("已保存私钥", style = MaterialTheme.typography.labelMedium)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(selected = !manualKey, enabled = !saving, onClick = { manualKey = false }, label = { Text("文件导入") })
+                        FilterChip(selected = manualKey, enabled = !saving, onClick = { manualKey = true }, label = { Text("手动输入") })
+                    }
+                    if (manualKey) {
+                        OutlinedTextField(
+                            value = keyText,
+                            onValueChange = { keyText = it },
+                            modifier = field,
+                            label = { Text("输入或粘贴私钥") },
+                            enabled = !saving,
+                            minLines = 3,
+                            maxLines = 6,
+                            visualTransformation = PrivateKeyMask,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        )
+                    } else {
+                        OutlinedButton(
+                            onClick = { keyPicker.launch(arrayOf("*/*")) },
+                            enabled = !saving,
+                        ) {
+                            Text(if (keyFile == null && !hasSavedCredentials) "选择私钥文件" else "更换私钥文件")
+                        }
+                        if (keyFile != null) {
+                            Text(fileName ?: "已选择文件", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    val label = if (hasSavedCredentials && keySource == null) {
+                        "私钥口令（留空保留）"
+                    } else {
+                        "私钥口令（可选）"
+                    }
+                    SecretField(passphrase, { passphrase = it }, label, enabled = !saving)
+                } else {
+                    val label = if (hasSavedCredentials) "SSH 密码（留空保留）" else "SSH 密码"
+                    SecretField(password, { password = it }, label, enabled = !saving)
                 }
             }
         },
         confirmButton = {
             Button(
-                enabled = !saving && validHost && validUser && portValue != null && portValue in 1..65535,
+                enabled = !saving && validHost && validUser && portValue != null && portValue in 1..65535 && validCredentials,
                 onClick = {
                     val updated = Profile(
                         name = name.trim().ifBlank { hostValue },
                         host = hostValue,
                         port = requireNotNull(portValue),
                         username = username,
-                        auth = if (useKey) AuthMethod.PrivateKey else AuthMethod.Password,
+                        auth = auth,
                     )
-                    onSave(if (profile == null) updated else updated.copy(id = profile.id))
+                    val secret = if (useKey) passphrase else password
+                    val input = if (secret.isNotEmpty() || keySource != null) CredentialInput(secret, keySource) else null
+                    onSave(if (profile == null) updated else updated.copy(id = profile.id), input)
                 },
             ) { Text("保存") }
         },
@@ -338,62 +425,20 @@ private fun ProfileEditor(
 }
 
 @Composable
-private fun LoginDialog(
-    profile: Profile,
-    onDismiss: () -> Unit,
-    onConnect: (Credentials) -> Unit,
+private fun SecretField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    enabled: Boolean,
 ) {
-    val context = LocalContext.current
-    var secret by remember(profile.id) { mutableStateOf("") }
-    var key by remember(profile.id) { mutableStateOf<Uri?>(null) }
-    var keyName by remember(profile.id) { mutableStateOf<String?>(null) }
-    val needsKey = profile.auth == AuthMethod.PrivateKey
-    val keyPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
-        if (it != null) key = it
-    }
-
-    LaunchedEffect(key) {
-        val document = key ?: return@LaunchedEffect
-        keyName = withContext(Dispatchers.IO) {
-            runCatching {
-                context.contentResolver.query(document, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                    ?.use { rows -> if (rows.moveToFirst()) rows.getString(0) else null }
-            }.getOrNull()
-        } ?: "已选择私钥"
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(profile.name) },
-        text = {
-            Column(
-                Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text("${profile.username}@${profile.endpoint}")
-                if (needsKey) {
-                    OutlinedButton(onClick = { keyPicker.launch(arrayOf("*/*")) }) {
-                        Text("选择私钥文件")
-                    }
-                    keyName?.let { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                }
-                OutlinedTextField(
-                    value = secret,
-                    onValueChange = { secret = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text(if (needsKey) "私钥口令（可留空）" else "密码") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                    singleLine = true,
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                enabled = if (needsKey) key != null else secret.isNotEmpty(),
-                onClick = { onConnect(Credentials(secret, key)) },
-            ) { Text("连接") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = Modifier.fillMaxWidth(),
+        label = { Text(label) },
+        enabled = enabled,
+        visualTransformation = PasswordVisualTransformation(),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+        singleLine = true,
     )
 }

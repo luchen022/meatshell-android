@@ -1,11 +1,12 @@
 package io.github.luchen022.meatshell.android
 
 import android.content.Context
-import android.net.Uri
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 import java.util.UUID
+
+private val ProfileWriteLock = Any()
 
 enum class AuthMethod { Password, PrivateKey }
 
@@ -16,6 +17,7 @@ data class Profile(
     val port: Int,
     val username: String,
     val auth: AuthMethod,
+    val credentials: String? = null,
 ) {
     val endpoint: String get() {
         val normalized = host.lowercase(Locale.ROOT)
@@ -37,11 +39,16 @@ class ProfileStore(context: Context) {
                 port = row.getInt("port"),
                 username = row.getString("username"),
                 auth = AuthMethod.valueOf(row.getString("auth")),
+                credentials = row.opt("credentials") as? String,
             )
         }
     }
 
-    fun save(profiles: List<Profile>) {
+    fun update(change: (List<Profile>) -> List<Profile>): List<Profile> = synchronized(ProfileWriteLock) {
+        change(load()).also(::save)
+    }
+
+    private fun save(profiles: List<Profile>) {
         val json = JSONArray()
         for (profile in profiles) {
             json.put(JSONObject()
@@ -50,7 +57,8 @@ class ProfileStore(context: Context) {
                 .put("host", profile.host)
                 .put("port", profile.port)
                 .put("username", profile.username)
-                .put("auth", profile.auth.name))
+                .put("auth", profile.auth.name)
+                .put("credentials", profile.credentials))
         }
         check(preferences.edit().putString("profiles", json.toString()).commit()) {
             "无法保存会话"
@@ -68,8 +76,3 @@ class TrustedHosts(context: Context) {
 
     fun forget(endpoint: String): Boolean = preferences.edit().remove(endpoint).commit()
 }
-
-data class Credentials(
-    val secret: String,
-    val keyUri: Uri?,
-)
