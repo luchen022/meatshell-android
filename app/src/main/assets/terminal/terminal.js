@@ -7,7 +7,6 @@ window.initializeSshTerminal = function (initialFontSize = 13) {
   }
 
   const container = document.getElementById("terminal");
-  if (!container.clientWidth || !container.clientHeight) return { waitingForLayout: true };
 
   const term = new Terminal({
     allowProposedApi: false,
@@ -61,6 +60,7 @@ window.initializeSshTerminal = function (initialFontSize = 13) {
     return { columns: term.cols, rows: term.rows, width, height };
   }
 
+  // xterm starts at 80×24 when the WebView has not laid out its viewport yet.
   let previousSize = measureViewport();
 
   function reportSize() {
@@ -71,8 +71,10 @@ window.initializeSshTerminal = function (initialFontSize = 13) {
       size.width === previousSize.width && size.height === previousSize.height
     ) return;
 
+    const firstVisibleLayout = !previousSize.width || !previousSize.height;
     previousSize = size;
     TerminalBridge.resize(size.columns, size.rows, size.width, size.height);
+    if (firstVisibleLayout) term.refresh(0, term.rows - 1);
   }
 
   let requestedFontSize = initialFontSize;
@@ -119,6 +121,7 @@ window.initializeSshTerminal = function (initialFontSize = 13) {
       scheduleLayout();
       term.refresh(0, term.rows - 1);
     },
+    fitToViewport: scheduleLayout,
     setFontSize(size, preview) {
       requestedFontSize = size;
       previewingFont = preview;
@@ -153,3 +156,7 @@ window.initializeSshTerminal = function (initialFontSize = 13) {
 
   return previousSize;
 };
+
+if (typeof window.TerminalBridge !== "undefined" && typeof window.TerminalBridge.pageReady === "function") {
+  window.TerminalBridge.pageReady();
+}

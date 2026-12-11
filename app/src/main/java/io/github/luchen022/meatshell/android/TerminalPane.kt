@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.util.Base64
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
@@ -18,7 +20,6 @@ import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -56,6 +57,8 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
@@ -106,6 +109,8 @@ fun TerminalPane(connection: SshTerminal, onClose: () -> Unit) {
     var confirmClose by remember(connection) { mutableStateOf(false) }
     var hasOutput by remember(connection) { mutableStateOf(false) }
     var command by remember(connection) { mutableStateOf(TextFieldValue()) }
+    var paneHeight by remember(connection) { mutableStateOf(0) }
+    val showQuickKeys = paneHeight >= with(LocalDensity.current) { 240.dp.roundToPx() }
     val focusManager = LocalFocusManager.current
     val active = status == TerminalStatus.Connected
     val requestClose = {
@@ -114,103 +119,99 @@ fun TerminalPane(connection: SshTerminal, onClose: () -> Unit) {
 
     BackHandler(onBack = requestClose)
 
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val showQuickKeys = maxHeight >= 240.dp
-        Column(Modifier.fillMaxSize()) {
-            Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
-                Row(Modifier.fillMaxWidth().padding(end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = requestClose) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回会话")
-                    }
-                    Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
-                        Text(connection.profile.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(
-                            connection.profile.endpoint,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    TextButton(
-                        onClick = {
-                            focusManager.clearFocus()
-                            browser?.showKeyboard()
-                        },
-                        enabled = active,
-                    ) {
-                        Text("终端键盘")
-                    }
-                    if (active) {
-                        ExtraTerminalKeys(includeCommon = !showQuickKeys) { key -> browser?.sendKey(key) }
-                    }
+    Column(Modifier.fillMaxSize().onSizeChanged { paneHeight = it.height }) {
+        Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
+            Row(Modifier.fillMaxWidth().padding(end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = requestClose) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回会话")
                 }
-            }
-            val notice = when (val state = status) {
-                TerminalStatus.Opening -> "正在加载终端"
-                TerminalStatus.Connecting -> "正在连接"
-                TerminalStatus.Connected -> if (hasOutput) null else "已连接，等待服务器输出"
-                is TerminalStatus.VerifyHost -> "等待确认服务器指纹"
-                is TerminalStatus.HostChanged -> "服务器指纹已变化，连接已中止"
-                is TerminalStatus.Closed -> state.message
-            }
-            if (notice != null) {
-                Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+                    Text(connection.profile.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
-                        notice,
-                        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
-                        style = MaterialTheme.typography.bodySmall,
+                        connection.profile.endpoint,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
+                TextButton(
+                    onClick = {
+                        focusManager.clearFocus()
+                        browser?.showKeyboard()
+                    },
+                    enabled = active,
+                ) {
+                    Text("终端键盘")
+                }
+                if (active) {
+                    ExtraTerminalKeys(includeCommon = !showQuickKeys) { key -> browser?.sendKey(key) }
+                }
             }
-            AndroidView(
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                factory = { context ->
-                    TerminalBrowser(context, connection) { armed -> control = armed }.also {
-                        browser = it
-                        it.loadUrl(TerminalPage)
-                    }
-                },
-                onRelease = { it.release() },
-            )
-            if (active && showQuickKeys) {
-                Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        for (key in terminalKeys) {
-                            if (key.browserKey == "Control" && control) {
-                                FilledTonalButton(
-                                    onClick = { browser?.sendKey(key.browserKey) },
-                                    modifier = Modifier.weight(1f),
-                                    contentPadding = PaddingValues(0.dp),
-                                ) {
-                                    Text(key.title, maxLines = 1)
-                                }
-                            } else {
-                                TextButton(
-                                    onClick = { browser?.sendKey(key.browserKey) },
-                                    modifier = Modifier.weight(1f),
-                                    contentPadding = PaddingValues(0.dp),
-                                ) {
-                                    Text(key.title, maxLines = 1)
-                                }
+        }
+        val notice = when (val state = status) {
+            TerminalStatus.Opening -> "正在加载终端"
+            TerminalStatus.Connecting -> "正在连接"
+            TerminalStatus.Connected -> if (hasOutput) null else "已连接，等待服务器输出"
+            is TerminalStatus.VerifyHost -> "等待确认服务器指纹"
+            is TerminalStatus.HostChanged -> "服务器指纹已变化，连接已中止"
+            is TerminalStatus.Closed -> state.message
+        }
+        if (notice != null) {
+            Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                Text(
+                    notice,
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+        AndroidView(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            factory = { context ->
+                TerminalBrowser(context, connection) { armed -> control = armed }.also {
+                    browser = it
+                }
+            },
+            onRelease = { it.release() },
+        )
+        if (active && showQuickKeys) {
+            Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    for (key in terminalKeys) {
+                        if (key.browserKey == "Control" && control) {
+                            FilledTonalButton(
+                                onClick = { browser?.sendKey(key.browserKey) },
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(0.dp),
+                            ) {
+                                Text(key.title, maxLines = 1)
+                            }
+                        } else {
+                            TextButton(
+                                onClick = { browser?.sendKey(key.browserKey) },
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(0.dp),
+                            ) {
+                                Text(key.title, maxLines = 1)
                             }
                         }
                     }
                 }
             }
-            if (active || command.text.isNotEmpty()) {
-                TerminalCommandInput(
-                    command = command,
-                    enabled = active,
-                    onCommandChange = { command = it },
-                    onSend = {
-                        if (connection.sendLine(command.text)) command = TextFieldValue()
-                    },
-                )
-            }
+        }
+        if (active || command.text.isNotEmpty()) {
+            TerminalCommandInput(
+                command = command,
+                enabled = active,
+                onCommandChange = { command = it },
+                onSend = {
+                    if (connection.sendLine(command.text)) command = TextFieldValue()
+                },
+            )
         }
     }
 
@@ -228,7 +229,7 @@ fun TerminalPane(connection: SshTerminal, onClose: () -> Unit) {
     LaunchedEffect(connection) {
         delay(15_000)
         if (connection.status.value == TerminalStatus.Opening) {
-            connection.fail("本地终端页面未完成初始化，尚未连接 SSH")
+            connection.fail(browser?.startupTimeoutMessage() ?: "终端视图创建超时，尚未连接 SSH")
         }
     }
 
@@ -347,7 +348,8 @@ private class TerminalBrowser(
     private val onControlChanged: (Boolean) -> Unit,
 ) : WebView(context) {
     private var renderAcknowledgment: CompletableDeferred<Unit>? = null
-    private var pageLoaded = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var navigationStarted = false
     private var initializationRequested = false
     private var terminalReady = false
     private var released = false
@@ -413,10 +415,7 @@ private class TerminalBrowser(
             }
 
             override fun onPageFinished(view: WebView, url: String) {
-                if (url == TerminalPage) {
-                    pageLoaded = true
-                    initializeTerminal()
-                }
+                if (url == TerminalPage) initializeTerminal()
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
@@ -437,9 +436,21 @@ private class TerminalBrowser(
         }
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (!released && !navigationStarted) {
+            navigationStarted = true
+            loadUrl(TerminalPage)
+        }
+    }
+
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        if (w > 0 && h > 0 && !terminalReady) post { initializeTerminal() }
+        if (w > 0 && h > 0 && terminalReady) {
+            post {
+                if (!released) evaluateJavascript("window.sshTerminal.fitToViewport()", null)
+            }
+        }
     }
 
     override fun onScrollChanged(left: Int, top: Int, oldLeft: Int, oldTop: Int) {
@@ -448,7 +459,7 @@ private class TerminalBrowser(
     }
 
     private fun initializeTerminal() {
-        if (!pageLoaded || width == 0 || height == 0 || released || initializationRequested) return
+        if (!navigationStarted || released || initializationRequested) return
         if (connection.status.value != TerminalStatus.Opening) return
         initializationRequested = true
         evaluateJavascript(
@@ -470,11 +481,6 @@ private class TerminalBrowser(
                 failStartup("终端页面未返回初始化结果")
                 return@evaluateJavascript
             }
-            if (response.optBoolean("waitingForLayout")) {
-                initializationRequested = false
-                postOnAnimation { initializeTerminal() }
-                return@evaluateJavascript
-            }
             val error = response.optString("error")
             if (error.isNotEmpty()) {
                 failStartup("终端初始化失败：$error")
@@ -490,6 +496,12 @@ private class TerminalBrowser(
             connection.resize(columns, rows, response.optInt("width"), response.optInt("height"))
             evaluateJavascript("window.sshTerminal.observeSize()", null)
         }
+    }
+
+    fun startupTimeoutMessage(): String = when {
+        !navigationStarted -> "终端视图挂载超时，尚未连接 SSH"
+        !initializationRequested -> "本地终端资源加载超时，尚未连接 SSH"
+        else -> "终端脚本初始化超时，尚未连接 SSH"
     }
 
     private fun failStartup(message: String) {
@@ -557,12 +569,18 @@ private class TerminalBrowser(
 
     fun release() {
         released = true
+        mainHandler.removeCallbacksAndMessages(null)
         renderAcknowledgment?.cancel()
         removeJavascriptInterface("TerminalBridge")
         destroy()
     }
 
     inner class Bridge {
+        @JavascriptInterface
+        fun pageReady() {
+            mainHandler.post { initializeTerminal() }
+        }
+
         @JavascriptInterface
         fun input(data: String) {
             post { connection.send(data.toByteArray()) }
