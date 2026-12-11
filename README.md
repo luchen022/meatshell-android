@@ -8,9 +8,9 @@
 
 ## 构建与发布
 
-推送到 `main` 后，GitHub Actions 会运行 Android Lint，并生成带固定签名的 APK。可在对应运行的 **Artifacts** 中下载 `meatshell-android-preview.<构建编号>`。推送 `vMAJOR.MINOR.PATCH` 标签后，工作流还会将签名 APK 和 `SHA256SUMS.txt` 上传到 **Releases**。
+推送 `vMAJOR.MINOR.PATCH` 标签后，GitHub Actions 会运行 Android Lint、构建并签名 APK。签名验证通过后，工作流将 APK 和 `SHA256SUMS.txt` 发布到仓库的 **Releases**，安装包统一从这里下载。
 
-测试包和正式包共用应用包名、签名密钥和递增的 Android `versionCode`，因此后续构建可以覆盖安装并保留会话。若手机装的是此前使用临时密钥的 Debug APK，第一次切换到固定密钥时需要重装，并重新添加会话。
+新版沿用已有的固定签名和递增的 Android `versionCode`，可以覆盖安装此前使用同一密钥签名的版本。若手机装的是此前使用临时密钥的 Debug APK，第一次切换到固定密钥时需要重装，并重新添加会话。
 
 ### 配置签名
 
@@ -40,6 +40,7 @@
 ### 发布标签
 
 ```bash
+git push origin main
 git tag -a v0.1.0 -m "Release v0.1.0"
 git push origin v0.1.0
 ```
