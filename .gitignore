@@ -8,3 +8,4 @@ local.properties
 *.keystore
 *.p12
 *.pfx
+/LOCAL_RELEASE.md

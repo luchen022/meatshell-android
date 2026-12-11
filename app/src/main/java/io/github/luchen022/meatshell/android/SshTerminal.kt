@@ -66,16 +66,17 @@ class SshTerminal(
         }
     }
 
-    fun send(bytes: ByteArray) {
-        if (mutableStatus.value == TerminalStatus.Connected && bytes.isNotEmpty()) {
-            enqueue(Input.Bytes(bytes))
-        }
+    fun sendLine(command: String): Boolean = send((command + "\r").encodeToByteArray())
+
+    fun send(bytes: ByteArray): Boolean {
+        if (mutableStatus.value != TerminalStatus.Connected || bytes.isEmpty()) return false
+        return enqueue(Input.Bytes(bytes))
     }
 
-    private fun enqueue(event: Input) {
-        if (input.trySend(event).isFailure && worker?.isActive == true) {
-            fail("终端输入积压，请重新连接")
-        }
+    private fun enqueue(event: Input): Boolean {
+        if (input.trySend(event).isSuccess) return true
+        if (worker?.isActive == true) fail("终端输入积压，请重新连接")
+        return false
     }
 
     fun verifyHost(accepted: Boolean) {

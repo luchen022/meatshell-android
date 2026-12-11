@@ -7,6 +7,8 @@ window.initializeSshTerminal = function (initialFontSize = 13) {
   }
 
   const container = document.getElementById("terminal");
+  if (!container.clientWidth || !container.clientHeight) return { waitingForLayout: true };
+
   const term = new Terminal({
     allowProposedApi: false,
     disableStdin: true,
@@ -59,7 +61,6 @@ window.initializeSshTerminal = function (initialFontSize = 13) {
     return { columns: term.cols, rows: term.rows, width, height };
   }
 
-  // Before first layout, xterm's default size lets the SSH PTY open normally.
   let previousSize = measureViewport();
 
   function reportSize() {
@@ -116,6 +117,7 @@ window.initializeSshTerminal = function (initialFontSize = 13) {
         new window.ResizeObserver(scheduleLayout).observe(container);
       }
       scheduleLayout();
+      term.refresh(0, term.rows - 1);
     },
     setFontSize(size, preview) {
       requestedFontSize = size;

@@ -12,17 +12,21 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreVert
@@ -34,6 +38,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -46,7 +51,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -91,6 +104,9 @@ fun TerminalPane(connection: SshTerminal, onClose: () -> Unit) {
     var browser by remember(connection) { mutableStateOf<TerminalBrowser?>(null) }
     var control by remember(connection) { mutableStateOf(false) }
     var confirmClose by remember(connection) { mutableStateOf(false) }
+    var hasOutput by remember(connection) { mutableStateOf(false) }
+    var command by remember(connection) { mutableStateOf(TextFieldValue()) }
+    val focusManager = LocalFocusManager.current
     val active = status == TerminalStatus.Connected
     val requestClose = {
         if (active) confirmClose = true else onClose()
@@ -98,83 +114,102 @@ fun TerminalPane(connection: SshTerminal, onClose: () -> Unit) {
 
     BackHandler(onBack = requestClose)
 
-    Column(Modifier.fillMaxSize()) {
-        Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
-            Row(Modifier.fillMaxWidth().padding(end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = requestClose) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回会话")
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val showQuickKeys = maxHeight >= 240.dp
+        Column(Modifier.fillMaxSize()) {
+            Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
+                Row(Modifier.fillMaxWidth().padding(end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = requestClose) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回会话")
+                    }
+                    Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+                        Text(connection.profile.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            connection.profile.endpoint,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            focusManager.clearFocus()
+                            browser?.showKeyboard()
+                        },
+                        enabled = active,
+                    ) {
+                        Text("终端键盘")
+                    }
+                    if (active) {
+                        ExtraTerminalKeys(includeCommon = !showQuickKeys) { key -> browser?.sendKey(key) }
+                    }
                 }
-                Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
-                    Text(connection.profile.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            val notice = when (val state = status) {
+                TerminalStatus.Opening -> "正在加载终端"
+                TerminalStatus.Connecting -> "正在连接"
+                TerminalStatus.Connected -> if (hasOutput) null else "已连接，等待服务器输出"
+                is TerminalStatus.VerifyHost -> "等待确认服务器指纹"
+                is TerminalStatus.HostChanged -> "服务器指纹已变化，连接已中止"
+                is TerminalStatus.Closed -> state.message
+            }
+            if (notice != null) {
+                Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
                     Text(
-                        connection.profile.endpoint,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        notice,
+                        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                        style = MaterialTheme.typography.bodySmall,
                     )
                 }
-                TextButton(onClick = { browser?.showKeyboard() }, enabled = active) {
-                    Text("键盘")
-                }
-                if (active) {
-                    ExtraTerminalKeys { key -> browser?.sendKey(key) }
-                }
             }
-        }
-        val notice = when (val state = status) {
-            TerminalStatus.Opening -> "正在加载终端"
-            TerminalStatus.Connecting -> "正在连接"
-            TerminalStatus.Connected -> null
-            is TerminalStatus.VerifyHost -> "等待确认服务器指纹"
-            is TerminalStatus.HostChanged -> "服务器指纹已变化，连接已中止"
-            is TerminalStatus.Closed -> state.message
-        }
-        if (notice != null) {
-            Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                Text(
-                    notice,
-                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-        }
-        AndroidView(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            factory = { context ->
-                TerminalBrowser(context, connection) { armed -> control = armed }.also {
-                    browser = it
-                    it.loadUrl(TerminalPage)
-                }
-            },
-            onRelease = { it.release() },
-        )
-        if (active) {
-            Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    for (key in terminalKeys) {
-                        if (key.browserKey == "Control" && control) {
-                            FilledTonalButton(
-                                onClick = { browser?.sendKey(key.browserKey) },
-                                modifier = Modifier.weight(1f),
-                                contentPadding = PaddingValues(0.dp),
-                            ) {
-                                Text(key.title, maxLines = 1)
-                            }
-                        } else {
-                            TextButton(
-                                onClick = { browser?.sendKey(key.browserKey) },
-                                modifier = Modifier.weight(1f),
-                                contentPadding = PaddingValues(0.dp),
-                            ) {
-                                Text(key.title, maxLines = 1)
+            AndroidView(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                factory = { context ->
+                    TerminalBrowser(context, connection) { armed -> control = armed }.also {
+                        browser = it
+                        it.loadUrl(TerminalPage)
+                    }
+                },
+                onRelease = { it.release() },
+            )
+            if (active && showQuickKeys) {
+                Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        for (key in terminalKeys) {
+                            if (key.browserKey == "Control" && control) {
+                                FilledTonalButton(
+                                    onClick = { browser?.sendKey(key.browserKey) },
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(0.dp),
+                                ) {
+                                    Text(key.title, maxLines = 1)
+                                }
+                            } else {
+                                TextButton(
+                                    onClick = { browser?.sendKey(key.browserKey) },
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(0.dp),
+                                ) {
+                                    Text(key.title, maxLines = 1)
+                                }
                             }
                         }
                     }
                 }
+            }
+            if (active || command.text.isNotEmpty()) {
+                TerminalCommandInput(
+                    command = command,
+                    enabled = active,
+                    onCommandChange = { command = it },
+                    onSend = {
+                        if (connection.sendLine(command.text)) command = TextFieldValue()
+                    },
+                )
             }
         }
     }
@@ -186,6 +221,7 @@ fun TerminalPane(connection: SshTerminal, onClose: () -> Unit) {
         val terminal = browser ?: return@LaunchedEffect
         for (chunk in connection.output) {
             if (!terminal.write(chunk)) break
+            hasOutput = true
         }
     }
 
@@ -240,14 +276,53 @@ fun TerminalPane(connection: SshTerminal, onClose: () -> Unit) {
 }
 
 @Composable
-private fun ExtraTerminalKeys(onKey: (String) -> Unit) {
+private fun TerminalCommandInput(
+    command: TextFieldValue,
+    enabled: Boolean,
+    onCommandChange: (TextFieldValue) -> Unit,
+    onSend: () -> Unit,
+) {
+    Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedTextField(
+                value = command,
+                onValueChange = { input ->
+                    val singleLine = input.text.replace('\r', ' ').replace('\n', ' ')
+                    onCommandChange(if (input.text == singleLine) input else input.copy(text = singleLine))
+                },
+                modifier = Modifier.weight(1f).onPreviewKeyEvent { event ->
+                    val enter = event.key == Key.Enter || event.key == Key.NumPadEnter
+                    if (enabled && enter && event.type == KeyEventType.KeyDown && command.composition == null) {
+                        if (event.nativeKeyEvent.repeatCount == 0) onSend()
+                        true
+                    } else {
+                        false
+                    }
+                },
+                readOnly = !enabled,
+                singleLine = true,
+                placeholder = { Text("输入命令") },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send, autoCorrectEnabled = false),
+                keyboardActions = KeyboardActions(onSend = { if (enabled) onSend() }),
+            )
+            TextButton(onClick = onSend, enabled = enabled) { Text("发送") }
+        }
+    }
+}
+
+@Composable
+private fun ExtraTerminalKeys(includeCommon: Boolean, onKey: (String) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { expanded = true }) {
             Icon(Icons.Filled.MoreVert, contentDescription = "更多终端按键")
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            for (key in extraTerminalKeys) {
+            val keys = if (includeCommon) terminalKeys + extraTerminalKeys else extraTerminalKeys
+            for (key in keys) {
                 DropdownMenuItem(
                     text = { Text(key.title) },
                     onClick = {
@@ -272,6 +347,7 @@ private class TerminalBrowser(
     private val onControlChanged: (Boolean) -> Unit,
 ) : WebView(context) {
     private var renderAcknowledgment: CompletableDeferred<Unit>? = null
+    private var pageLoaded = false
     private var initializationRequested = false
     private var terminalReady = false
     private var released = false
@@ -318,6 +394,7 @@ private class TerminalBrowser(
         isHorizontalScrollBarEnabled = false
         overScrollMode = OVER_SCROLL_NEVER
         settings.setSupportZoom(false)
+        settings.cacheMode = WebSettings.LOAD_NO_CACHE
         settings.javaScriptEnabled = true
         settings.allowFileAccess = false
         settings.allowContentAccess = false
@@ -336,7 +413,10 @@ private class TerminalBrowser(
             }
 
             override fun onPageFinished(view: WebView, url: String) {
-                if (url == TerminalPage) initializeTerminal()
+                if (url == TerminalPage) {
+                    pageLoaded = true
+                    initializeTerminal()
+                }
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
@@ -357,8 +437,19 @@ private class TerminalBrowser(
         }
     }
 
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w > 0 && h > 0 && !terminalReady) post { initializeTerminal() }
+    }
+
+    override fun onScrollChanged(left: Int, top: Int, oldLeft: Int, oldTop: Int) {
+        super.onScrollChanged(left, top, oldLeft, oldTop)
+        if (left != 0) scrollTo(0, top)
+    }
+
     private fun initializeTerminal() {
-        if (released || initializationRequested || connection.status.value != TerminalStatus.Opening) return
+        if (!pageLoaded || width == 0 || height == 0 || released || initializationRequested) return
+        if (connection.status.value != TerminalStatus.Opening) return
         initializationRequested = true
         evaluateJavascript(
             """
@@ -377,6 +468,11 @@ private class TerminalBrowser(
             val response = runCatching { JSONObject(result.orEmpty()) }.getOrNull()
             if (response == null) {
                 failStartup("终端页面未返回初始化结果")
+                return@evaluateJavascript
+            }
+            if (response.optBoolean("waitingForLayout")) {
+                initializationRequested = false
+                postOnAnimation { initializeTerminal() }
                 return@evaluateJavascript
             }
             val error = response.optString("error")
