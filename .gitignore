@@ -1,0 +1,10 @@
+.gradle/
+.idea/
+**/build/
+terminal/node_modules/
+local.properties
+*.iml
+*.jks
+*.keystore
+*.p12
+*.pfx
